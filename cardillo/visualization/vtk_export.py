@@ -2,7 +2,16 @@ from pathlib import Path
 from shutil import rmtree
 from xml.dom import minidom
 import numpy as np
-import vtk
+from vtk import (
+    vtkBitArray,
+    vtkDoubleArray,
+    vtkIntArray,
+    vtkPoints,
+    vtkPolyData,
+    vtkUnstructuredGrid,
+    vtkXMLPolyDataWriter,
+    vtkXMLUnstructuredGridWriter,
+)
 from cardillo.solver import Solution
 
 
@@ -13,18 +22,18 @@ from cardillo.solver import Solution
 def dtype_map(dtype: np.dtype):
     # possible vtk arrays: https://vtk.org/doc/nightly/html/classvtkAOSDataArrayTemplate.html
     if np.issubdtype(dtype, np.floating):
-        return vtk.vtkDoubleArray
+        return vtkDoubleArray
     elif np.issubdtype(dtype, np.integer):
-        return vtk.vtkIntArray
+        return vtkIntArray
     elif np.issubdtype(dtype, np.bool_):
-        return vtk.vtkBitArray
+        return vtkBitArray
 
 
 def make_ugrid(points, cells, point_data, cell_data):
-    ugrid = vtk.vtkUnstructuredGrid()
+    ugrid = vtkUnstructuredGrid()
 
     # points
-    vtkpoints = vtk.vtkPoints()
+    vtkpoints = vtkPoints()
     vtkpoints.Allocate(len(points))
     for p in points:
         vtkpoints.InsertNextPoint(p)
@@ -215,18 +224,18 @@ class Export:
         file_name = self.__unique_file_name(contr_name)
         for i, sol_i in enumerate(self.solution):
             ret = export(sol_i, **kwargs)
-            if isinstance(ret, vtk.vtkPolyData):
+            if isinstance(ret, vtkPolyData):
                 extension = "vtp"
-                writer = vtk.vtkXMLPolyDataWriter()
-            elif isinstance(ret, vtk.vtkUnstructuredGrid):
+                writer = vtkXMLPolyDataWriter()
+            elif isinstance(ret, vtkUnstructuredGrid):
                 extension = "vtu"
-                writer = vtk.vtkXMLUnstructuredGridWriter()
+                writer = vtkXMLUnstructuredGridWriter()
             else:
                 extension = "vtu"
                 # convert to ugrid
                 points, cells, point_data, cell_data = ret
                 ret = make_ugrid(points, cells, point_data, cell_data)
-                writer = vtk.vtkXMLUnstructuredGridWriter()
+                writer = vtkXMLUnstructuredGridWriter()
             # write data
             file_i = self.path / f"{file_name}_{i}.{extension}"
             self.__write_time_step_and_name(sol_i.t, file_i)

@@ -1,5 +1,12 @@
 import numpy as np
-import vtk
+from vtk import (
+    VTK_LINE,
+    vtkActor,
+    vtkPoints,
+    vtkPolyData,
+    vtkTubeFilter,
+    vtkDataSetMapper,
+)
 from vtk.util.numpy_support import numpy_to_vtk
 from warnings import warn
 
@@ -23,18 +30,18 @@ class RodTendonExport(RuntimeVisualBase):
         self._init_polydata(n_vert)
 
     def _init_polydata(self, n_vert):
-        self._polydata = vtk.vtkPolyData()
+        self._polydata = vtkPolyData()
         # points
         self._points = np.empty((n_vert, 3), dtype=float)
         array = numpy_to_vtk(self._points, deep=False)
-        vtk_points = vtk.vtkPoints()
+        vtk_points = vtkPoints()
         vtk_points.SetData(array)
 
         self._polydata.SetPoints(vtk_points)
 
         # cells
         self._polydata.Allocate(1)
-        self._polydata.InsertNextCell(vtk.VTK_LINE, n_vert, np.arange(n_vert))
+        self._polydata.InsertNextCell(VTK_LINE, n_vert, np.arange(n_vert))
 
     def _update_polydata(self, sol_i):
         q = sol_i.q[self.qDOF]
@@ -49,16 +56,16 @@ class RodTendonExport(RuntimeVisualBase):
 
         poly_data = self._polydata
 
-        filter = vtk.vtkTubeFilter()
+        filter = vtkTubeFilter()
         filter.SetRadius(self._tube_radius)
         filter.SetInputData(poly_data)
         filter.SetNumberOfSides(8)
         filter.CappingOn()
 
-        mapper = vtk.vtkDataSetMapper()
+        mapper = vtkDataSetMapper()
         mapper.SetInputConnection(filter.GetOutputPort())
 
-        actor = vtk.vtkActor()
+        actor = vtkActor()
         actor.SetMapper(mapper)
         actor.GetProperty().SetColor(([c / 255 for c in self._color]))
         actor.GetProperty().SetOpacity(self._opacity)
@@ -79,6 +86,9 @@ class RodTendonKinematics(RodTendonExport):
         color=(0, 200, 50),
         **kwargs
     ) -> None:
+        assert isinstance(
+            rod, DiscreteRod
+        ), "RodTendonKinematics only supports DiscreteRod."
         super().__init__(len(xis), name=name, color=color, **kwargs)
         self._jaxed = True
         self.rod = rod
@@ -89,19 +99,16 @@ class RodTendonKinematics(RodTendonExport):
         )
 
         self._alpha_verts = np.array([self.rod._alpha(xi) for xi in self.xis])
-        self._alpha_verts = np.round(
-            self._alpha_verts, decimals=10
-        )  # avoid numerical issues with alpha=0 or 1
 
         # determine if the tendon vertices are all at the element ends (alpha=0 or 1)
-        _simple_vert = True
+        _vert_at_node = True
         for alpha in self._alpha_verts:
             if alpha > 0 and alpha < 1:
-                _simple_vert = False
+                _vert_at_node = False
                 break
         else:
             self._alpha_verts = np.astype(self._alpha_verts, int)
-        self._vert_at_node = _simple_vert
+        self._vert_at_node = _vert_at_node
 
         self._r_OP_verts_jit = jit(self._r_OP_verts_jax)
 
@@ -109,8 +116,8 @@ class RodTendonKinematics(RodTendonExport):
 
         self._W_t_q_jit = jit(self._W_t_q_jax)
 
-        self._nq_el = _nq_el = 7 if _simple_vert else 14
-        self._nu_el = _nu_el = 6 if _simple_vert else 12
+        self._nq_el = _nq_el = 7 if _vert_at_node else 14
+        self._nu_el = _nu_el = 6 if _vert_at_node else 12
         self._W_t_q_coo = CooMatrix((self.n_vert * _nu_el, self.n_vert * _nq_el))
         for k in range(self.n_vert):
             u1, u2 = _nu_el * k, _nu_el * (k + 1)
@@ -226,26 +233,21 @@ class RodTendonKinematics(RodTendonExport):
 
     def assembler_callback(self):
         rod = self.rod
-        els = np.array([rod._element_number(xi) for xi in self.xis])
-        if not self._vert_at_node:
-            warn(
-                "❌ Some tendon vertices are not at the element ends, leading to a more complex DOF mapping. Please check if this is necessary."
-            )
-            self.qDOF = np.concatenate([rod.qDOF[rod.elDOF[el]] for el in els])
-            self.uDOF = np.concatenate([rod.uDOF[rod.elDOF_u[el]] for el in els])
-        else:
+        if self._vert_at_node:  # node DOFs (7 / 6) of each vertex
             self.qDOF = np.concatenate(
-                [
-                    rod.qDOF[rod.elDOF[el]][al * 7 : (al + 1) * 7]
-                    for al, el in zip(self._alpha_verts, els)
-                ]
+                [rod.qDOF[rod.local_qDOF_P(xi)] for xi in self.xis]
             )
             self.uDOF = np.concatenate(
-                [
-                    rod.uDOF[rod.elDOF_u[el]][al * 6 : (al + 1) * 6]
-                    for al, el in zip(self._alpha_verts, els)
-                ]
+                [rod.uDOF[rod.local_uDOF_P(xi)] for xi in self.xis]
             )
+        else:  # element DOFs (14 / 12) of each vertex, also of those at a node
+            warn(
+                "❌ Some tendon vertices are not at the element nodes,"
+                " leading to a more complex DOF mapping. Please check if this is necessary."
+            )
+            els = [rod._element_number(xi) for xi in self.xis]
+            self.qDOF = np.concatenate([rod.qDOF[rod.elDOF[el]] for el in els])
+            self.uDOF = np.concatenate([rod.uDOF[rod.elDOF_u[el]] for el in els])
 
 
 class RodTendonForce(RodTendonKinematics, TauContribution):

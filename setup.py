@@ -33,6 +33,8 @@ setup(
         "urdf_parser_py",
         "jax",
         "numba",
+        "pyside6",
+        "pyqtgraph",
     ],
     packages=find_packages(),
     python_requires=">=3.10",

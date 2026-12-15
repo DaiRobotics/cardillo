@@ -104,7 +104,7 @@ class RigidBody:
         self._A_IB_q = np.zeros((3, 3, self.nq), dtype=float)
         self._r_OP_q = np.zeros((3, self.nq), dtype=float)
 
-        self._jaxed = True
+        self._jaxed = False
         q_dot_jit = jit(self._q_dot_jx)
 
         def q_dot(t, q, u):

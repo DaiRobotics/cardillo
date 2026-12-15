@@ -1,6 +1,15 @@
 from time import perf_counter
-import vtk
-from vtk import vtkDataSetMapper, vtkActor, vtkGeometryFilter
+from vtk import (
+    vtkNamedColors,
+    vtkCommand,
+    vtkGeometryFilter,
+    vtkCameraOrientationWidget,
+    vtkActor,
+    vtkDataSetMapper,
+    vtkRenderWindow,
+    vtkRenderer,
+    vtkTextActor,
+)
 from cardillo.solver import Solution
 
 # from cardillo.rods._base_export import RodExportBase
@@ -14,26 +23,24 @@ class Renderer:
         self.contributions = (
             system.contributions if contributions is None else contributions
         )
-        self.__renderer = vtk.vtkRenderer()
-        self.__renderer.SetBackground(vtk.vtkNamedColors().GetColor3d("DarkGreen"))
+        self.__renderer = vtkRenderer()
+        self.__renderer.SetBackground(vtkNamedColors().GetColor3d("DarkGreen"))
 
-        self.fps_actor = vtk.vtkTextActor()
+        self.fps_actor = vtkTextActor()
         self.__renderer.AddActor(self.fps_actor)
         self.__init_fps()
 
-        self.renwin = vtk.vtkRenderWindow()
+        self.renwin = vtkRenderWindow()
         self.renwin.SetWindowName("")
         self.renwin.AddRenderer(self.__renderer)
         self.renwin.MakeRenderWindowInteractor()
         self.renwin.SetSize(*winsize)
         self.interactor = self.renwin.GetInteractor()
-        self.interactor.AddObserver(
-            vtk.vtkCommand.ExitEvent, self.__handle_window_closed
-        )
+        self.interactor.AddObserver(vtkCommand.ExitEvent, self.__handle_window_closed)
         # self.observer = self.interactor.AddObserver(
-        #     vtk.vtkCommand.windowevent, self.__handle_window_closed
+        #     vtkCommand.windowevent, self.__handle_window_closed
         # )
-        self.cam_widget = vtk.vtkCameraOrientationWidget()
+        self.cam_widget = vtkCameraOrientationWidget()
         self.cam_widget.SetParentRenderer(self.__renderer)
         self.cam_widget.On()
         self.camera = self.__renderer.GetActiveCamera()

@@ -760,9 +760,8 @@ class System:
     # bilateral constraints on position level
     #########################################
     def g_jax(self, t, q):
-        return jnp.concatenate(
-            [contr.g_jax(t, q[contr.qDOF]) for contr in self.__g_contr]
-        )
+        vals = [contr.g_jax(t, q[contr.qDOF]) for contr in self.__g_contr]
+        return jnp.concatenate(vals) if len(vals) else jnp.array([], dtype=float)
 
     def g(self, t, q):
         g = np.zeros(self.nla_g, dtype=q.dtype)

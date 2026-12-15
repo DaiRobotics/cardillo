@@ -1,7 +1,28 @@
 from abc import ABC, abstractmethod
 from time import perf_counter, sleep
 
-import vtk
+from vtk import (
+    vtkCommand,
+    vtkPoints,
+    vtkCellArray,
+    vtkPolyData,
+    vtkQuad,
+    vtkMatrix4x4,
+    vtkMatrixToLinearTransform,
+    vtkTransform,
+    vtkPolyDataToUnstructuredGrid,
+    vtkTransformPolyDataFilter,
+    vtkPlaneSource,
+    vtkSTLReader,
+    vtkCameraOrientationWidget,
+    vtkActor,
+    vtkDataSetMapper,
+    vtkPolyDataMapper,
+    vtkRenderWindow,
+    vtkRenderWindowInteractor,
+    vtkRenderer,
+    vtkTextActor,
+)
 import numpy as np
 
 from cardillo.solver import Solution
@@ -34,7 +55,7 @@ class RuntimeVisualAddOn(RuntimeVisualBase):
             contr.update_vtk_actors = lambda sol_i: self.update_vtk_actors(sol_i)
 
         self._H_IB = np.eye(4)
-        self._H_IB_vtk = vtk.vtkMatrix4x4()
+        self._H_IB_vtk = vtkMatrix4x4()
         self._H_IB_vtk.Identity()
 
     def update_vtk_actors(self, sol_i):
@@ -62,19 +83,19 @@ class RuntimeVisualAddOn(RuntimeVisualBase):
                 [0, 0, 0, 1],
             ]
         )
-        tf_H_IB = vtk.vtkMatrixToLinearTransform()
+        tf_H_IB = vtkMatrixToLinearTransform()
         tf_H_IB.SetInput(self._H_IB_vtk)
-        tf_H_IM = vtk.vtkTransform()
+        tf_H_IM = vtkTransform()
         tf_H_IM.PostMultiply()
         tf_H_IM.SetMatrix(H_BM.flatten())
         tf_H_IM.Concatenate(tf_H_IB)
-        tf_filter = vtk.vtkTransformPolyDataFilter()
+        tf_filter = vtkTransformPolyDataFilter()
         tf_filter.SetInputConnection(source.GetOutputPort())
         tf_filter.SetTransform(tf_H_IM)
 
-        mapper = vtk.vtkPolyDataMapper()
+        mapper = vtkPolyDataMapper()
         mapper.SetInputConnection(tf_filter.GetOutputPort())
-        actor = vtk.vtkActor()
+        actor = vtkActor()
         actor.SetMapper(mapper)
         actor.GetProperty().SetColor([c / 255 for c in color])
         actor.GetProperty().SetOpacity(opacity)
@@ -113,9 +134,9 @@ class RuntimeVisualArUco(RuntimeVisualAddOn):
         y0 = -x0
         h0 = 1e-4
         aruco_dict = aruco.getPredefinedDictionary(aruco.DICT_6X6_250)
-        quads_black = vtk.vtkCellArray()
-        quads_white = vtk.vtkCellArray()
-        points = vtk.vtkPoints()
+        quads_black = vtkCellArray()
+        quads_white = vtkCellArray()
+        points = vtkPoints()
         for row in range(n_row):
             for col in range(n_col):
                 id = row * n_col + col
@@ -134,7 +155,7 @@ class RuntimeVisualArUco(RuntimeVisualAddOn):
 
                 for i in range(n_bits):
                     for j in range(n_bits):
-                        quad = vtk.vtkQuad()
+                        quad = vtkQuad()
                         quad.GetPointIds().SetId(
                             0, id * (n_bits + 1) ** 2 + i * (n_bits + 1) + j
                         )
@@ -158,9 +179,9 @@ class RuntimeVisualArUco(RuntimeVisualAddOn):
                 [0, 0, 0, 1],
             ]
         )
-        tf_H_IB = vtk.vtkMatrixToLinearTransform()
+        tf_H_IB = vtkMatrixToLinearTransform()
         tf_H_IB.SetInput(self._H_IB_vtk)
-        tf_H_IM = vtk.vtkTransform()
+        tf_H_IM = vtkTransform()
         tf_H_IM.PostMultiply()
         tf_H_IM.SetMatrix(H_BM.flatten())
         tf_H_IM.Concatenate(tf_H_IB)
@@ -170,16 +191,16 @@ class RuntimeVisualArUco(RuntimeVisualAddOn):
         for triangles, color in zip(
             [quads_black, quads_white], [(0, 0, 0), (255, 255, 255)]
         ):
-            polydata = vtk.vtkPolyData()
+            polydata = vtkPolyData()
             polydata.SetPoints(points)
             polydata.SetPolys(triangles)
 
-            filter = vtk.vtkTransformPolyDataFilter()
+            filter = vtkTransformPolyDataFilter()
             filter.SetInputData(polydata)
             filter.SetTransform(tf_H_IM)
-            mapper = vtk.vtkPolyDataMapper()
+            mapper = vtkPolyDataMapper()
             mapper.SetInputConnection(filter.GetOutputPort())
-            actor = vtk.vtkActor()
+            actor = vtkActor()
             actor.GetProperty().SetColor([c / 255 for c in color])
             actor.GetProperty().SetOpacity(opacity)
             actor.SetMapper(mapper)
@@ -200,7 +221,7 @@ class RuntimeVisualSTL(RuntimeVisualAddOn):
         opacity=1,
     ):
         super().__init__(contr, xi)
-        source = vtk.vtkSTLReader()
+        source = vtkSTLReader()
         source.SetFileName(stl_file)
         source.Update()
         self.actor = self.vtk_source_to_actor(
@@ -223,7 +244,7 @@ class RuntimeVisualSTL(RuntimeVisualAddOn):
 #         opacity=1,
 #     ):
 #         super().__init__(contr, xi)
-#         source = vtk.vtkArrowSource()
+#         source = vtkArrowSource()
 #         source.SetTipResolution(resolution)
 #         source.SetShaftResolution(resolution)
 #         self.actors = []
@@ -247,17 +268,17 @@ class RuntimeVisualSTL(RuntimeVisualAddOn):
 
 class Plotter:
     def __init__(self, system, window_size):
-        self.window = vtk.vtkRenderWindow()
+        self.window = vtkRenderWindow()
         self.window.SetSize(*window_size)
         self.window.SetWindowName("Cardillo")
-        self.ren = vtk.vtkRenderer()
+        self.ren = vtkRenderer()
         self.ren.SetBackground(1, 1, 1)
         self.window.AddRenderer(self.ren)
-        self.interactor = vtk.vtkRenderWindowInteractor()
+        self.interactor = vtkRenderWindowInteractor()
         self.window.SetInteractor(self.interactor)
 
         # camera
-        self.cam_widget = vtk.vtkCameraOrientationWidget()
+        self.cam_widget = vtkCameraOrientationWidget()
         self.cam_widget.SetParentRenderer(self.ren)
         self.cam_widget.On()
         self.camera = self.ren.GetActiveCamera()
@@ -277,7 +298,7 @@ class Plotter:
 
         self._n_live_frame = 0
         self._live_fps = 60
-        self._text_actor = vtk.vtkTextActor()
+        self._text_actor = vtkTextActor()
         self._text_actor.SetPosition(10, 10)
         prop = self._text_actor.GetTextProperty()
         prop.SetFontSize(20)
@@ -290,7 +311,7 @@ class Plotter:
                 self._window_opened = False
 
         self.window.SetOffScreenRendering(1)
-        self.interactor.AddObserver(vtk.vtkCommand.KeyPressEvent, cbk)
+        self.interactor.AddObserver(vtkCommand.KeyPressEvent, cbk)
 
         # decorate the step_callback of the system to render the solution in runtime
         def decorate_step_callback(step_callback):
@@ -317,27 +338,27 @@ class Plotter:
         subdivision_x=10,
         subdivision_y=10,
     ):
-        plane = vtk.vtkPlaneSource()
+        plane = vtkPlaneSource()
         plane.SetOrigin(x0, y0, z0)
         plane.SetPoint1(x1, y0, z0)
         plane.SetPoint2(x0, y1, z0)
         plane.SetXResolution(subdivision_x)
         plane.SetYResolution(subdivision_y)
 
-        # mapper = vtk.vtkPolyDataMapper()
-        # mapper = vtk.vtkPolyDataMapper()
+        # mapper = vtkPolyDataMapper()
+        # mapper = vtkPolyDataMapper()
         # mapper.SetInputConnection(plane.GetOutputPort())
 
-        converter = vtk.vtkPolyDataToUnstructuredGrid()
+        converter = vtkPolyDataToUnstructuredGrid()
         converter.SetInputConnection(plane.GetOutputPort())
         converter.Update()
 
         self.system.origin.export = lambda sol_i, **kwargs: converter.GetOutput()
 
-        mapper = vtk.vtkDataSetMapper()
+        mapper = vtkDataSetMapper()
         mapper.SetInputConnection(converter.GetOutputPort())
 
-        actor = vtk.vtkActor()
+        actor = vtkActor()
         actor.SetMapper(mapper)
         actor.GetProperty().SetRepresentationToWireframe()
         actor.GetProperty().SetColor(0.6, 0.6, 0.6)
