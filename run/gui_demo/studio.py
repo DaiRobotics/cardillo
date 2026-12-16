@@ -1,30 +1,19 @@
 """Cardillo studio: build a system, inspect/edit initial values, run Newton.
 
-Convention for user scripts
----------------------------
-The system is still written by hand in a script, just wrapped in a function
-whose keyword arguments (with defaults) become the GUI parameters:
+Models
+------
+A model is made in the GUI: contributions added with "Add ▾" (see
+contr_specs.py) on top of an empty System(), applied in order, then
+system.assemble(). File > "Save model as script…" writes it as a Python
+script: STUDIO_ITEMS (the contributions as data) and build() with their
+generated code (usable without the GUI). File > "Load model script…" (or
+starting the studio with such a script) reads STUDIO_ITEMS back, so the
+contributions can be edited again. Hand-written scripts are not supported.
 
-    def build(rod_nelement=12, E=2.563e5, g_accel=9.81):
-        system = System()
-        ...                      # hand-written as usual
-        system.assemble()
-        return system            # or a dict with key "system"
-
-Optional keys if a dict is returned:
-    "scene_setup": callable(scene)   e.g. add a ground plane / set points
-
-Hybrid mode
------------
-More contributions can be added in the GUI ("Add ▾", see contr_specs.py). On every
-Build: build(**params) -> GUI contributions in order -> system.assemble().
-
-assemble() is only called when the model structure changes (Build, adding /
-editing / deleting a GUI contribution). Changing the initial state (Apply
+assemble() is only called when the model structure changes (adding /
+editing / deleting a contribution). Changing the initial state (Apply
 initial state, "current frame as initial state") only writes the values; the
 DOF layout and the jitted solver stay valid.
-File > "Save model as script…" writes a new script whose build() calls the original one and
-then contains the generated code of the GUI contributions.
 
 Actors: the "Actors" tab lists every actor of the 3D view. Selecting an actor
 selects its contribution (and all its actors), selecting a contribution selects
@@ -37,10 +26,10 @@ buttons in the add/edit dialog pick ξ on a rod, a point, or a contribution.
 
 Start it
 --------
-    python studio.py path/to/my_script.py      # looks for `build` in the script
+    python studio.py path/to/saved_model.py    # a model saved by the studio
     python studio.py                           # empty System(), model in the GUI
 or from the script itself:
-    from studio import studio; studio(build)   # studio() = empty System()
+    from studio import studio; studio(build)   # or studio(__file__)
 
 Threading
 ---------
@@ -50,7 +39,6 @@ Newton runs in a QThread. It never touches VTK; it only emits signals.
   * raise if the user pressed Stop (checked once per load step).
 """
 
-import ast
 from vtk import vtkCellPicker
 import inspect
 import runpy
@@ -163,32 +151,6 @@ class NewtonWorker(QtCore.QObject):
 # ====================================================================== #
 # small widget helpers
 # ====================================================================== #
-def _editor_for(default):
-    """Return (widget, getter) for a keyword default, or None if unsupported."""
-    if isinstance(default, bool):
-        w = QtWidgets.QCheckBox()
-        w.setChecked(default)
-        return w, w.isChecked
-    if isinstance(default, int):
-        w = QtWidgets.QSpinBox()
-        w.setRange(-(10**9), 10**9)
-        w.setValue(default)
-        return w, w.value
-    if isinstance(default, float):
-        w = QtWidgets.QLineEdit(repr(default))
-        return w, lambda: float(w.text())
-    if isinstance(default, str):
-        w = QtWidgets.QLineEdit(default)
-        return w, w.text
-    try:  # tuples, lists, None ... anything with a literal repr
-        if ast.literal_eval(repr(default)) == default:
-            w = QtWidgets.QLineEdit(repr(default))
-            return w, lambda: ast.literal_eval(w.text())
-    except Exception:
-        pass
-    return None
-
-
 def _float_item(x):
     it = QtWidgets.QTableWidgetItem(f"{x:.6g}")
     it.setTextAlignment(QtCore.Qt.AlignRight | QtCore.Qt.AlignVCenter)
@@ -1306,7 +1268,7 @@ class _RunsTree(QtWidgets.QTreeWidget):
 
 
 def empty_system():
-    """build() used when the studio is started without a script.
+    """The base of every model: an empty System() (the origin only).
 
     Not assembled: System.assemble() fails as long as no contribution has a
     mass matrix (cardillo), so the trivial state of the bare origin is set by
@@ -1324,16 +1286,29 @@ def empty_system():
 class Studio(QtWidgets.QMainWindow):
     PREPARE_ITEM = "(prepare)"  # run combo: no run loaded, next run's inputs
 
-    def __init__(self, build=None, title="Cardillo studio", window_size=(1600, 950)):
+    def __init__(self, script=None, title="Cardillo studio", window_size=(1600, 950)):
+        """script: path of a Python file with build(...) (as File > Load
+        model script…), or the build function itself; None: empty System(),
+        the model is made in the GUI."""
         super().__init__()
-        self.setWindowTitle(title)
         self.resize(*window_size)
 
-        # build=None: start from an empty System(), the model is made in the GUI
-        self._from_script = build is not None
-        self.build_fn = build if build is not None else empty_system
+        if script is None:
+            items = []
+        elif callable(script):  # build() of a saved script: its STUDIO_ITEMS
+            items = _items_from_namespace(script.__globals__, script.__name__)
+            src = inspect.getsourcefile(script)
+            title = f"{title} - {Path(src).name}" if src else title
+        else:
+            items = read_model_script(script)
+            title = f"{title} - {Path(script).name}"
+        self.setWindowTitle(title)
+        self._script_path = (
+            None
+            if script is None
+            else Path(inspect.getsourcefile(script) if callable(script) else script)
+        )
         self.system = None
-        self.build_result = None
         self.solver = None  # cached Newton, dropped when the model is re-built
         self.solution = None
         self.frames = []
@@ -1341,15 +1316,14 @@ class Studio(QtWidgets.QMainWindow):
         self.runs = []
         self.active_run = None
         self._tree_system = None  # system shown in the contribution list
-        self._model_version = 0  # incremented whenever build() creates a new system
+        self._model_version = 0  # incremented whenever do_build() creates a new system
         self._run_counter = 0
         self._thread = None
         self._worker = None
 
-        # hybrid mode: contributions added in the GUI on top of build()
-        self.items = []  # list[contr_specs.Item], applied in this order
-        self._base_types = {}  # name -> class name of contributions from build()
-        self._build_params = {}
+        # the model: contributions added in the GUI on top of an empty System()
+        self.items = list(items)  # list[contr_specs.Item], applied in this order
+        self._base_types = {}  # name -> class name of the System()'s own (origin)
 
         # picking
         self._current_q = None  # state currently shown in the 3D view
@@ -1454,7 +1428,7 @@ class Studio(QtWidgets.QMainWindow):
         self.load_action.setToolTip("open a script with build(...) as the model")
         act = file_menu.addAction("Save model as script…", self.export_script_dialog)
         act.setShortcut(QtGui.QKeySequence.Save)
-        act.setToolTip("save build() + GUI contributions as a Python script")
+        act.setToolTip("save the model (its contributions) as a Python script")
 
     def _lock_dock_tabs(self):
         for tb in self.findChildren(QtWidgets.QTabBar):
@@ -1474,46 +1448,9 @@ class Studio(QtWidgets.QMainWindow):
     # ------------------------------------------------------------------ #
     # docks
     # ------------------------------------------------------------------ #
-    def _make_params_box(self, values=None):
-        """Group box with an editor per build() parameter and "Build".
-        values: start values instead of the defaults of build()."""
-        values = values or {}
-        box = QtWidgets.QGroupBox(
-            f"{self.build_fn.__name__}(...)" if self._from_script else "System()"
-        )
-        if self._from_script:
-            box.setToolTip(inspect.getsourcefile(self.build_fn) or "")
-        else:
-            box.setToolTip(
-                "no build script: empty system, add contributions with 'Add'"
-            )
-        form = QtWidgets.QFormLayout(box)
-        self.param_getters = {}
-        for name, p in inspect.signature(self.build_fn).parameters.items():
-            if p.default is inspect.Parameter.empty:
-                continue
-            ed = _editor_for(values.get(name, p.default))
-            if ed is None:
-                form.addRow(
-                    name,
-                    QtWidgets.QLabel(f"<i>{type(p.default).__name__} (default)</i>"),
-                )
-                continue
-            widget, getter = ed
-            form.addRow(name, widget)
-            self.param_getters[name] = getter
-        self.build_btn = QtWidgets.QPushButton("Build")
-        self.build_btn.clicked.connect(self.do_build)
-        form.addRow(self.build_btn)
-        return box
-
     def _build_model_dock(self):
         w = QtWidgets.QWidget()
         v = QtWidgets.QVBoxLayout(w)
-
-        # parameters from build() signature (replaced by File > Load)
-        self.params_box = self._make_params_box()
-        v.addWidget(self.params_box)
 
         # contribution tree + GUI editing
         h = QtWidgets.QHBoxLayout()
@@ -1917,45 +1854,31 @@ class Studio(QtWidgets.QMainWindow):
     # model
     # ------------------------------------------------------------------ #
     def do_build(self):
-        """build() from the script, then the GUI items on top. Returns success."""
-        try:
-            params = {k: get() for k, get in self.param_getters.items()}
-        except Exception as e:
-            self.log(f"invalid parameter: {e}")
-            return False
-        self.log(f"build({', '.join(f'{k}={v!r}' for k, v in params.items())})")
+        """Empty System(), then the GUI contributions in order. Returns success."""
+        self.log("build")
         QtWidgets.QApplication.setOverrideCursor(QtCore.Qt.WaitCursor)
         try:
             t0 = perf_counter()
-            ret = self.build_fn(**params)
-            ret = ret if isinstance(ret, dict) else {"system": ret}
-            system = ret["system"]
+            system = empty_system()
             base_types = {c.name: type_name_of(c) for c in system.contributions}
             if self.items:
                 apply_items(system, self.items)
                 system.assemble()
-                self.log(f"  + {len(self.items)} GUI contribution(s)")
+                self.log(f"  + {len(self.items)} contribution(s)")
         except Exception:
             self.log(traceback.format_exc())
             return False
         finally:
             QtWidgets.QApplication.restoreOverrideCursor()
-        self.build_result = ret
         self.system = system
         self._model_version += 1
         self._base_types = base_types
-        self._build_params = params
         self.log(
             f"  done in {perf_counter() - t0:.2f} s: nq={self.system.nq}, "
             f"nu={self.system.nu}, ntau={self.system.ntau}"
         )
 
         self.scene.set_system(self.system)
-        if "scene_setup" in self.build_result and not getattr(
-            self, "_scene_setup_done", False
-        ):
-            self.build_result["scene_setup"](self.scene)
-            self._scene_setup_done = True
         self._fill_tree()
         self._fill_tau_table()
         self._invalidate()
@@ -1978,7 +1901,7 @@ class Studio(QtWidgets.QMainWindow):
         return {c.name: type_name_of(c) for c in self.system.contributions}
 
     def ref_types_for(self, item):
-        """Contributions an item may reference: build() ones + GUI items before it."""
+        """Contributions an item may reference: the origin + GUI items before it."""
         types = dict(self._base_types)
         for it in self.items:
             if it is item:
@@ -2011,7 +1934,7 @@ class Studio(QtWidgets.QMainWindow):
         item = self._item_by_name(contr.name) if contr is not None else None
         if item is None:
             if contr is not None:
-                self.log(f"'{contr.name}' comes from build(); edit it in the script")
+                self.log(f"'{contr.name}' is part of every System(); not editable")
             return
         self.open_dialog(item.type, item)
 
@@ -2040,7 +1963,7 @@ class Studio(QtWidgets.QMainWindow):
             hint = (
                 "old model (read-only)"
                 if self._tree_readonly()
-                else "from build(): edit it in the script"
+                else "part of every System() (not editable)"
             )
             menu.addAction(hint).setEnabled(False)
         menu.exec(self.tree.viewport().mapToGlobal(pos))
@@ -2113,8 +2036,8 @@ class Studio(QtWidgets.QMainWindow):
 
     def load_script_dialog(self):
         start = (
-            str(Path(inspect.getsourcefile(self.build_fn)).resolve().parent)
-            if self._from_script
+            str(self._script_path.resolve().parent)
+            if self._script_path is not None
             else str(Path.cwd())
         )
         path, _ = QtWidgets.QFileDialog.getOpenFileName(
@@ -2124,81 +2047,40 @@ class Studio(QtWidgets.QMainWindow):
             self.load_script(path)
 
     def load_script(self, path):
-        """Use build() of the script at `path` as the model: new parameter
-        editors, build. Stored runs stay (old model).
-
-        A script saved by the studio (STUDIO_ITEMS) comes back as it was
-        saved: its base build() with the saved parameter values, plus the
-        GUI contributions (editable again). Any other script: its build(),
-        no GUI contributions."""
+        """Model of a script saved by the studio (its STUDIO_ITEMS): the
+        contributions, editable again. Stored runs stay (old model)."""
         try:
-            # run without its `if __name__ == "__main__":` block
-            ns = runpy.run_path(str(path), run_name="cardillo_studio")
-        except Exception:
+            items = read_model_script(path)
+        except Exception as e:
             self.log(f"loading {path} failed:\n{traceback.format_exc()}")
             QtWidgets.QMessageBox.warning(
-                self, "Load model script", f"loading failed:\n{path}\n(see Log)"
+                self, "Load model script", f"loading failed:\n{path}\n{e}"
             )
             return False
-        build = ns.get("build")
-        if not callable(build):
-            QtWidgets.QMessageBox.warning(
-                self, "Load model script", f"{path}\ndoes not define build(...)"
-            )
-            return False
-        new = (build, True, [])
-        values = {}
-        saved = ns.get("STUDIO_ITEMS")
-        if saved is not None:
-            try:
-                items = items_from_saved(saved)
-            except Exception as e:  # e.g. a type this studio does not know
-                self.log(f"STUDIO_ITEMS not usable ({e!r}) -> plain build()")
-            else:
-                base = ns.get("build_base")
-                new = (base, True, items) if base else (empty_system, False, items)
-                # the saved parameter values = the defaults of the saved build()
-                values = {
-                    k: p.default
-                    for k, p in inspect.signature(build).parameters.items()
-                    if p.default is not inspect.Parameter.empty
-                }
         self.cancel_pick(silent=True)
         if self.active_run is not None:
             self.bar.pause()
             self._unload_run()
-        old = (self.build_fn, self._from_script, self.items)
-        old_values = dict(getattr(self, "_build_params", {}))
-        self.build_fn, self._from_script, self.items = new
+        old = self.items
+        self.items = items
         self._tau_dirty, self._tau_draft = False, None
-        self._scene_setup_done = False  # the new script may set up the scene
         self._camera_set = False
-        self.log(
-            f"loaded {path}"
-            + (f" ({len(self.items)} GUI contribution(s))" if self.items else "")
-        )
-        self._replace_params_box(values)  # editors of the new build() parameters
+        self.log(f"loaded {path} ({len(items)} contribution(s))")
         if not self.do_build():
-            self.log("build of the loaded script failed -> previous model kept")
-            self.build_fn, self._from_script, self.items = old
-            self._replace_params_box(old_values)
+            self.log("build of the loaded model failed -> previous model kept")
+            self.items = old
             self.do_build()
             return False
+        self._script_path = Path(path)
         self.setWindowTitle(f"Cardillo studio - {Path(path).name}")
         return True
 
-    def _replace_params_box(self, values=None):
-        box = self._make_params_box(values)
-        self.params_box.parentWidget().layout().replaceWidget(self.params_box, box)
-        self.params_box.deleteLater()
-        self.params_box = box
-
     def export_script_dialog(self):
-        if self._from_script:
-            src = Path(inspect.getsourcefile(self.build_fn)).resolve()
-            default = str(src.with_name(src.stem + "_studio.py"))
-        else:
-            default = str(Path.cwd() / "studio_model.py")
+        default = str(
+            self._script_path
+            if self._script_path is not None
+            else Path.cwd() / "studio_model.py"
+        )
         path, _ = QtWidgets.QFileDialog.getSaveFileName(
             self, "Save model as script", default, "Python (*.py)"
         )
@@ -2207,13 +2089,10 @@ class Studio(QtWidgets.QMainWindow):
 
     def write_script(self, path):
         code = export_script(
-            self.build_fn if self._from_script else None,
-            self._build_params,
-            self.items,
-            self._base_types,
-            Path(__file__).resolve().parent,
+            self.items, self._base_types, Path(__file__).resolve().parent
         )
         Path(path).write_text(code)
+        self._script_path = Path(path)
         self.log(f"saved -> {path}")
 
     # ------------------------------------------------------------------ #
@@ -2808,7 +2687,7 @@ class Studio(QtWidgets.QMainWindow):
             self.solver._x0_init = np.concatenate((q0, x0[s.nq :]))
 
     def _fill_tau_table(self):
-        """New system: inputs from build()'s tau(t) at t=0 and t=1, except for
+        """New system: inputs from the contributions' tau(t) at t=0 and t=1, except for
         inputs of the previous model with the same contribution name and
         component, which keep their curve."""
         self._tau_draft = None  # stashed for the old DOF layout
@@ -2820,8 +2699,7 @@ class Studio(QtWidgets.QMainWindow):
                     labels[int(dof)] = (contr.name, k)
 
         def tau_at(t):
-            # build() may have set a tau(t) that only knows its own inputs; GUI
-            # inputs are appended after them (tauDOF follows the add order)
+            # tau(t) of the system, padded with zeros if it knows fewer inputs
             try:
                 tau = np.atleast_1d(np.asarray(sys.tau(t), float))
             except Exception:
@@ -3052,9 +2930,30 @@ class Studio(QtWidgets.QMainWindow):
         super().closeEvent(event)
 
 
-def studio(build=None, **kwargs):
+def read_model_script(path):
+    """Contributions (contr_specs.Item) of a model script saved by the studio:
+    runs the script (without its `if __name__ == "__main__":` block) and reads
+    its STUDIO_ITEMS. Raises on errors."""
+    ns = runpy.run_path(str(path), run_name="cardillo_studio")
+    return _items_from_namespace(ns, path)
+
+
+def _items_from_namespace(ns, where):
+    saved = ns.get("STUDIO_ITEMS")
+    if saved is None:
+        raise ValueError(
+            f"{where}: no STUDIO_ITEMS - not a model saved by the studio"
+            " (hand-written scripts are not supported)"
+        )
+    return items_from_saved(saved)  # KeyError: unknown contribution type
+
+
+def studio(script=None, **kwargs):
+    """Open the studio on a model saved by the studio: `script` is the path
+    of the saved script, or its build function; None: empty System().
+    In a saved script: studio(build) or studio(__file__)."""
     app = get_app()
-    win = Studio(build, **kwargs)
+    win = Studio(script, **kwargs)
     win.showMaximized()  # window_size: the size when un-maximized
     # Ctrl+C in the terminal = closing the window (closeEvent: stop the
     # solver thread, release VTK). Python handles the signal only when it
@@ -3067,15 +2966,7 @@ def studio(build=None, **kwargs):
 
 
 if __name__ == "__main__":
-    if len(sys.argv) == 1:  # no script: empty System()
-        studio()
-        sys.exit(0)
-    if len(sys.argv) != 2:
-        print("usage: python studio.py [path/to/script_with_build.py]")
+    if len(sys.argv) > 2:
+        print("usage: python studio.py [path/to/saved_model.py]")
         sys.exit(1)
-    # run the script without its `if __name__ == "__main__":` block
-    ns = runpy.run_path(sys.argv[1], run_name="cardillo_studio")
-    if "build" not in ns:
-        print(f"{sys.argv[1]} does not define a function `build(...)`")
-        sys.exit(1)
-    studio(ns["build"])
+    studio(sys.argv[1] if len(sys.argv) == 2 else None)
